@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { appendFileSync } from 'node:fs';
 import { after, before, test } from 'node:test';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import { HOUR, newFarm } from '../src/game.js';
 
 let server;
 let browser;
@@ -27,6 +29,14 @@ after(async () => {
   }
 });
 
+async function recordCoverage(page) {
+  const receipt = process.env.SPROUT_COVERAGE_COUNTERS;
+  if (!receipt) return;
+  const counters = await page.evaluate(() => globalThis.__coverage__);
+  assert.ok(counters, 'Coverage run loaded no authored counters');
+  appendFileSync(receipt, `${JSON.stringify(counters)}\n`);
+}
+
 async function withFarm(run) {
   const context = await browser.newContext({ locale: 'en-US' });
   try {
@@ -35,6 +45,7 @@ async function withFarm(run) {
     const page = await context.newPage();
     await page.clock.setFixedTime(new Date('2026-01-01T12:00:00Z'));
     await run(page);
+    await recordCoverage(page);
   } finally {
     await context.close();
   }
@@ -75,6 +86,8 @@ test('Classic and Sandbox retain different progress across switches, reload and 
     assert.equal(await coins(page), '185');
     assert.equal((await stored(page, 'sandbox')).tiles[0].kind, 'plowed');
 
+    await recordCoverage(page);
+
     await page.reload();
     assert.equal(await mode.inputValue(), 'sandbox');
     assert.equal(await coins(page), '185');
@@ -113,6 +126,7 @@ test('unreadable saves fall back and unwritable saves warn without blocking play
       await usePlot(page, 52);
       assert.ok(Number(await coins(page)) > Number(startingCoins));
       assert.match(await page.locator('#save-status').innerText(), expectedStatus);
+      await recordCoverage(page);
       await page.reload();
       assert.equal(await coins(page), startingCoins);
     });
@@ -128,5 +142,144 @@ test('a malformed saved farm falls back to a fresh playable farm', async () => {
     const replacement = await stored(page, 'classic');
     assert.equal(replacement.mode, 'classic');
     assert.equal(replacement.tiles.length, 144);
+  });
+});
+
+test('planting through the accessible plot list updates the farm goals', async () => {
+  await withFarm(async (page) => {
+    await page.goto(baseURL);
+    if (process.env.SPROUT_COVERAGE_COUNTERS) {
+      const canvas = page.locator('#farm-canvas canvas');
+      await canvas.waitFor();
+      assert.equal(await canvas.evaluate((element) => Boolean(element.getContext('webgl2'))), true);
+    }
+    await page.getByRole('button', { name: 'Zoom in' }).click();
+    await page.getByRole('button', { name: 'Zoom out' }).click();
+    await usePlot(page, 52);
+    await page.locator('[data-tool="plow"]').click();
+    await usePlot(page, 52);
+    await page.locator('[data-product="strawberry"]').click();
+    await usePlot(page, 52);
+    assert.equal((await stored(page, 'classic')).tiles[52].crop, 'strawberry');
+    assert.equal(await page.locator('#goal-plant.complete').count(), 1);
+  });
+});
+
+test('market prevents locked purchases, moves decorations, and supports cancelling a move', async () => {
+  await withFarm(async (page) => {
+    await page.goto(baseURL);
+    await page.getByRole('tab', { name: 'Trees & farm' }).click();
+    const product = (id) => page.locator(`[data-product="${id}"]`);
+    assert.equal(await product('chicken').getAttribute('aria-disabled'), 'true');
+    // The shop deliberately uses aria-disabled, with an explanatory toast on click.
+    await product('chicken').click({ force: true });
+    assert.match(await page.locator('#toast').innerText(), /level 4/);
+    assert.equal(await coins(page), startingCoins);
+    await product('hay').click();
+    await usePlot(page, 0);
+    assert.equal(await coins(page), '100');
+    assert.equal((await stored(page, 'classic')).tiles[0].item, 'hay');
+
+    await page.keyboard.press('m');
+    await usePlot(page, 1);
+    assert.match(await page.locator('#toast').innerText(), /decoration to move/);
+    await usePlot(page, 0);
+    assert.match(await page.locator('#tool-hint').innerText(), /free grass square/);
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('[data-tool="harvest"]').getAttribute('aria-pressed'), 'true');
+    await page.keyboard.press('m');
+    await usePlot(page, 0);
+    await usePlot(page, 1);
+    const { tiles } = await stored(page, 'classic');
+    assert.equal(tiles[0].kind, 'grass');
+    assert.equal(tiles[1].item, 'hay');
+    assert.equal(await coins(page), '100');
+  });
+});
+
+test('a saved mature farm renders distinct crop and animal states and resizes cleanly', async () => {
+  await withFarm(async (page) => {
+    const time = Date.parse('2026-01-01T12:00:00Z');
+    const farm = newFarm('classic', time);
+    farm.xp = 1800;
+    for (const [i, crop, age] of [
+      [1, 'wheat', 1], [2, 'wheat', 70], [3, 'rice', 24],
+      [4, 'pumpkin', 8], [5, 'soybean', 24], [6, 'strawberry', 3],
+    ]) {
+      farm.tiles[i] = { kind: 'crop', crop, planted: time - age * HOUR };
+    }
+    for (const [i, item, age] of [
+      [7, 'apple', 72], [8, 'apple', 1], [9, 'chicken', 24],
+      [10, 'chicken', 1], [11, 'fence', 1],
+    ]) {
+      farm.tiles[i] = { kind: 'item', item, collected: time - age * HOUR };
+    }
+    await page.addInitScript(({ key, farm }) => localStorage.setItem(key, JSON.stringify(farm)), {
+      key: storageKey('classic'), farm,
+    });
+    await page.goto(baseURL);
+    assert.match(await page.locator('#xp-label').innerText(), /level 10 cap/);
+    await page.keyboard.press('i');
+    await usePlot(page, 3);
+    assert.match(await page.locator('#tile-info').innerText(), /withered[\s\S]*No harvest left/);
+    await usePlot(page, 7);
+    assert.match(await page.locator('#tile-info').innerText(), /ready to collect[\s\S]*Collect 28 coins/);
+    await usePlot(page, 10);
+    assert.match(await page.locator('#tile-info').innerText(), /Chicken[\s\S]*Ready in/);
+    await page.keyboard.press('h');
+    await usePlot(page, 9);
+    assert.equal(await coins(page), '208');
+    assert.equal((await stored(page, 'classic')).tiles[9].collected, time);
+    assert.match(await page.locator('#tile-info').innerText(), /Ready in/);
+
+    const canvas = page.locator('#farm-canvas canvas');
+    if (await canvas.count()) {
+      const width = await canvas.evaluate((element) => element.width);
+      await page.setViewportSize({ width: 400, height: 900 });
+      await page.waitForFunction((oldWidth) => {
+        const element = document.querySelector('#farm-canvas canvas');
+        return element.width > 0 && element.width < oldWidth &&
+          element.width === Math.floor(element.clientWidth * devicePixelRatio);
+      }, width);
+    }
+  });
+});
+
+test('WebGL unavailability leaves the accessible plot list playable', async () => {
+  await withFarm(async (page) => {
+    await page.addInitScript(() => {
+      const real = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (kind, ...args) {
+        if (kind === 'webgl2' || kind === 'webgl' || kind === 'experimental-webgl') return null;
+        return real.call(this, kind, ...args);
+      };
+    });
+    await page.goto(baseURL);
+    assert.equal(await page.locator('#farm-canvas canvas').count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Toggle accessible plot list' }).getAttribute('aria-pressed'), 'true');
+    assert.match(await page.locator('#toast').innerText(), /3D is unavailable/);
+    await usePlot(page, 52);
+    assert.equal(await coins(page), '235');
+  });
+});
+
+test('another tab updates the active farm, without switching the local mode', async () => {
+  await withFarm(async (page) => {
+    await page.goto(baseURL);
+    const second = await page.context().newPage();
+    try {
+      await second.clock.setFixedTime(new Date('2026-01-01T12:00:00Z'));
+      await second.goto(baseURL);
+      await usePlot(second, 52);
+      await page.waitForFunction(() => document.querySelector('#coins').textContent === '235');
+      assert.match(await page.locator('#toast').innerText(), /updated from another tab/);
+      await second.getByLabel('Farm clock').selectOption('sandbox');
+      await usePlot(second, 53);
+      assert.equal(await coins(page), '235');
+      assert.equal(await page.getByLabel('Farm clock').inputValue(), 'classic');
+      await recordCoverage(second);
+    } finally {
+      await second.close();
+    }
   });
 });

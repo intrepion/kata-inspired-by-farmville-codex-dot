@@ -12,7 +12,8 @@
     "check": "node --check src/game.js && node --check src/main.js && node --check src/scene.js",
     "capture:arcade": "npm run build && node scripts/capture-arcade.mjs",
     "typecheck": "tsc --noEmit",
-    "compile": "tsc -p tsconfig.json"
+    "compile": "tsc -p tsconfig.json",
+    "test:browser": "node --test --test-timeout=50000 tests/farm-browser.mjs"
   },
   "dependencies": {
     "three": "^0.181.0"

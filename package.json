@@ -13,7 +13,8 @@
     "capture:arcade": "npm run build && node scripts/capture-arcade.mjs",
     "typecheck": "tsc --noEmit",
     "compile": "tsc -p tsconfig.json",
-    "test:browser": "node --test --test-timeout=50000 tests/farm-browser.mjs"
+    "test:browser": "node --test --test-timeout=50000 tests/farm-browser.mjs",
+    "coverage:report": "node scripts/coverage-report.mjs"
   },
   "dependencies": {
     "three": "^0.181.0"

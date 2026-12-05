@@ -1,0 +1,24 @@
+name: Authored coverage report
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6.1.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6.5.0
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - run: npm ci --prefix tools/coverage-tooling --ignore-scripts
+      - run: npx --no-install playwright install chromium --only-shell
+      - name: Report authored line and branch coverage
+        shell: bash
+        run: npm run --silent coverage:report | tee -a "$GITHUB_STEP_SUMMARY"

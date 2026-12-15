@@ -192,3 +192,13 @@ test('chicken is locked below level four and unlocks exactly at 90 XP', () => {
   s.xp = 90; const result = act(s, 'buy', 0, 'chicken', NOW);
   assert.equal(result.ok, true); assert.equal(result.xp, 5); assert.equal(s.xp, 95); assert.equal(s.coins, 0);
 });
+
+test('the default new farm uses Classic time and starts with separate starter plots', () => {
+  const before = Date.now();
+  const farm = newFarm();
+  assert.equal(farm.mode, 'classic');
+  assert.ok(farm.realAt >= before && farm.realAt <= Date.now());
+  assert.equal(farm.gameAt, farm.realAt);
+  farm.tiles[0].kind = 'plowed';
+  assert.equal(farm.tiles[1].kind, 'grass');
+});

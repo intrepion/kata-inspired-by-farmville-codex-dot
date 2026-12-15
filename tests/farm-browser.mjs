@@ -204,7 +204,7 @@ test('a saved mature farm renders distinct crop and animal states and resizes cl
     farm.xp = 1800;
     for (const [i, crop, age] of [
       [1, 'wheat', 1], [2, 'wheat', 70], [3, 'rice', 24],
-      [4, 'pumpkin', 8], [5, 'soybean', 24], [6, 'strawberry', 3],
+      [4, 'pumpkin', 8], [5, 'soybean', 24], [6, 'strawberry', 3], [12, 'pumpkin', 16],
     ]) {
       farm.tiles[i] = { kind: 'crop', crop, planted: time - age * HOUR };
     }
@@ -281,5 +281,119 @@ test('another tab updates the active farm, without switching the local mode', as
     } finally {
       await second.close();
     }
+  });
+});
+
+test('farm shortcuts stay scoped to the board; dialogs and chimes follow player actions', async () => {
+  await withFarm(async (page) => {
+    await page.addInitScript(() => {
+      localStorage.setItem('sprout-and-soil.mode', 'old-clock-name');
+      window.notesPlayed = [];
+      window.closedAudio = 0;
+      window.AudioContext = class {
+        currentTime = 1;
+        destination = {};
+        createOscillator() {
+          return { frequency: {}, connect() {}, start() { window.notesPlayed.push(this.frequency.value); }, stop() {} };
+        }
+        createGain() {
+          return { gain: { setValueAtTime(){}, linearRampToValueAtTime(){}, exponentialRampToValueAtTime(){} }, connect(){} };
+        }
+        close() { window.closedAudio++; }
+      };
+    });
+    await page.goto(baseURL);
+    assert.equal(await page.getByLabel('Farm clock').inputValue(), 'classic');
+    const modal = page.getByRole('dialog');
+    await page.getByRole('button', { name: 'How to play' }).click();
+    assert.match(await modal.innerText(), /A small guide/);
+    const guideRect = await modal.boundingBox();
+    await modal.dispatchEvent('click', {
+      clientX: guideRect.x + guideRect.width / 2,
+      clientY: guideRect.y + guideRect.height / 2,
+    });
+    assert.equal(await modal.isVisible(), true);
+    await page.keyboard.press('p');
+    assert.equal(await page.locator('[data-tool="harvest"]').getAttribute('aria-pressed'), 'true');
+    await page.mouse.click(3, 3);
+    assert.equal(await modal.isVisible(), false);
+    await page.locator('#research-button').click();
+    assert.match(await modal.innerText(), /Historical rules/);
+    await page.getByRole('button', { name: 'Close dialog' }).click();
+    await page.locator('#reset-button').click();
+    await page.getByRole('button', { name: 'Keep my farm' }).click();
+    await page.getByLabel('Farm clock').focus();
+    await page.keyboard.press('p');
+    assert.equal(await page.locator('[data-tool="harvest"]').getAttribute('aria-pressed'), 'true');
+    await page.getByRole('button', { name: 'Enable sound' }).click();
+    await usePlot(page, 0);
+    await usePlot(page, 52);
+    assert.deepEqual(await page.evaluate(() => window.notesPlayed), [392,523.25,220,196,392,523.25]);
+    await page.waitForFunction(() => window.closedAudio === 3);
+    await page.getByRole('button', { name: 'Disable sound' }).click();
+    assert.equal(await page.getByRole('button', { name: 'Enable sound' }).getAttribute('aria-pressed'), 'false');
+    assert.match(await page.locator('#tile-info').innerText(), /Harvested ground/);
+    await page.getByRole('tab', {name:'Trees & farm'}).click();
+    await page.locator('[data-product="hay"]').click();
+    await page.locator('[data-tool="plant"]').click();
+    assert.match(await page.locator('#tool-hint').innerText(), /Strawberries/);
+    await page.locator('[data-product="hay"]').click();
+    await page.keyboard.press('s');
+    assert.match(await page.locator('#tool-hint').innerText(), /Strawberries/);
+    await page.keyboard.press('m');
+    await usePlot(page, 0);
+    assert.match(await page.locator('#toast').innerText(), /Choose a tree, animal, or decoration/);
+    await page.locator('#zoom-in').click();
+    await page.locator('#zoom-out').click();
+    const canvas = page.locator('#farm-canvas canvas');
+    const surface = await canvas.boundingBox();
+    await page.mouse.move(surface.x + surface.width / 2, surface.y + surface.height / 2);
+    await page.mouse.move(surface.x + 4, surface.y + 4);
+    await page.mouse.move(3, 3);
+  });
+});
+
+test('the WebGL canvas distinguishes clicks from drags and renders when shown again', async () => {
+  await withFarm(async (page) => {
+    await page.goto(baseURL);
+    const result = await page.evaluate(async () => {
+      const { FarmScene } = await import('./src/scene.js');
+      const container = document.createElement('section');
+      Object.assign(container.style, { position: 'fixed', top: '0', left: '0', width:'480px', height:'360px' });
+      document.body.append(container);
+      const selections = [], hover = [];
+      const view = new FarmScene(container, i => selections.push(i), i => hover.push(i));
+      const canvas = container.querySelector('canvas');
+      try {
+        const fire = (type, x, y) => canvas.dispatchEvent(new PointerEvent(type, { clientX:x, clientY:y, bubbles:true }));
+        fire('pointermove', 240, 180);
+        fire('pointermove', 240, 180);
+        fire('pointerup', 240, 180); // no preceding press
+        fire('pointerdown', 240, 180);
+        fire('pointerup', 290, 180); // deliberate drag
+        fire('pointerdown', 0, 0);
+        fire('pointerup', 0, 0); // empty corner
+        fire('pointerdown', 240, 180);
+        fire('pointerup', 240, 180);
+        fire('pointermove', 0, 0);
+        fire('pointerleave', 0, 0);
+        container.style.display = 'none';
+        const original = canvas.width;
+        view.resize();
+        const whileHidden = canvas.width;
+        container.style.display = 'block';
+        container.style.width = '300px';
+        view.resize();
+        return { selections, hover, original, whileHidden, shown: canvas.width };
+      } finally {
+        view.destroy();
+        container.remove();
+      }
+    });
+    assert.equal(result.selections.length, 1);
+    assert.ok(Number.isInteger(result.selections[0]));
+    assert.deepEqual(result.hover, [result.selections[0], undefined, undefined]);
+    assert.equal(result.original, result.whileHidden);
+    assert.ok(result.shown < result.original && result.shown > 0);
   });
 });
